@@ -150,3 +150,210 @@ GET    /{id}      → get_receipt
 POST   /          → create_receipt
 PUT    /{id}      → update_receipt
 ```
+
+---
+
+> **Round 2 — Multi-Agent Audit (2026-06-03)**  
+> The following issues were discovered and fixed by a dedicated multi-agent test-and-fix workflow.
+
+---
+
+## Issue 7 — PUT with account_id=null on receipts that have a transaction crashes with 500
+
+| Field       | Detail |
+|-------------|--------|
+| **File**    | `api/crud/receipt.py` |
+| **Line**    | ~220 (update_receipt) |
+| **Severity** | Critical |
+| **Root Cause** | `update_receipt` unconditionally assigned `txn.account_id = data.account_id`. When `account_id` is `None`, this writes NULL into `Transaction.account_id` which is `nullable=False`. SQLAlchemy raises an `IntegrityError` at commit → HTTP 500. |
+
+### Before (broken)
+
+```python
+if txn:
+    txn.account_id = data.account_id   # NULL written to NOT NULL column
+    txn.amount = data.amount
+```
+
+### After (fixed)
+
+```python
+if txn:
+    if data.account_id is None:
+        raise ValueError(
+            "account_id is required when updating a receipt that has an existing transaction record"
+        )
+    txn.account_id = data.account_id
+    txn.amount = data.amount
+    txn.remarks = data.narration
+```
+
+**Impact:** PUT no longer crashes with 500; returns a clear 422 validation error instead.
+
+---
+
+## Issue 8 — updated_by audit column never set on update
+
+| Field       | Detail |
+|-------------|--------|
+| **File**    | `api/crud/receipt.py` |
+| **Line**    | ~177 (update_receipt) |
+| **Severity** | High |
+| **Root Cause** | `user_id` is passed into `update_receipt` but never written to `receipt.updated_by`. The audit trail column was always NULL after every edit. |
+
+### Before
+
+```python
+receipt.narration    = data.narration
+# updated_by never set
+```
+
+### After
+
+```python
+receipt.narration    = data.narration
+receipt.updated_by   = user_id
+```
+
+**Impact:** Every update now correctly records which user made the change.
+
+---
+
+## Issue 9 — INNER JOIN on Member silently swallows orphaned receipts
+
+| Field       | Detail |
+|-------------|--------|
+| **File**    | `api/crud/receipt.py` |
+| **Lines**   | `get_receipt` and `get_receipts` |
+| **Severity** | Medium |
+| **Root Cause** | Both read functions used `.join(Member, ...)` (INNER JOIN). If a member is deleted after a receipt is created, the receipt disappears from query results entirely, causing a false 404 or missing rows in the list. The Account join already correctly used `.outerjoin`. |
+
+### Before
+
+```python
+.join(Member, Member.id == Receipt.member_id)
+```
+
+### After
+
+```python
+.outerjoin(Member, Member.id == Receipt.member_id)
+```
+
+**Impact:** Receipts are always returned even if the linked member is later deleted; `member_name` is `null` instead of silently losing the row.
+
+---
+
+## Issue 10 — POST/PUT response not validated through Pydantic (ReceiptResponse unused)
+
+| Field       | Detail |
+|-------------|--------|
+| **File**    | `api/routes/receipts.py`, `api/crud/receipt.py` |
+| **Severity** | Medium |
+| **Root Cause** | `ReceiptResponse` was defined in `schemas/receipt.py` but never imported or applied as `response_model` in the routes. All four route handlers returned raw unvalidated dicts. OpenAPI docs showed no response schema. |
+
+### Before
+
+```python
+@router.get("/")
+def get_receipts(...):
+    ...
+
+@router.post("/")
+def create_receipt(...):
+    return {"message": "Receipt created successfully", "receipt_id": ...}
+```
+
+### After
+
+```python
+@router.get("/", response_model=list[ReceiptResponse])
+@router.get("/{receipt_id}", response_model=ReceiptResponse)
+@router.post("/", response_model=ReceiptResponse)
+@router.put("/{receipt_id}", response_model=ReceiptResponse)
+```
+
+`create_receipt` and `update_receipt` in CRUD now call `get_receipt(db, receipt.id)` after commit and return the full `ReceiptResponse`-compatible dict, making all four endpoints consistent.
+
+**Impact:** OpenAPI docs show correct response schema; responses are Pydantic-validated before sending to client.
+
+---
+
+## Issue 11 — datetime.utcnow() deprecated (Python 3.12+)
+
+| Field       | Detail |
+|-------------|--------|
+| **File**    | `api/crud/receipt.py` |
+| **Line**    | `_generate_receipt_no` |
+| **Severity** | Medium |
+| **Root Cause** | `datetime.utcnow()` was deprecated in Python 3.12 and emits `DeprecationWarning`. Will be removed in a future Python version. `timezone` was also not imported. |
+
+### Before
+
+```python
+from datetime import datetime
+today = datetime.utcnow()
+```
+
+### After
+
+```python
+from datetime import datetime, timezone
+today = datetime.now(timezone.utc)
+```
+
+**Impact:** No deprecation warnings; forward-compatible with Python 3.13+.
+
+---
+
+## Issue 12 — Double unique constraint on receipt_no creates redundant DB index
+
+| Field       | Detail |
+|-------------|--------|
+| **File**    | `api/models/transaction.py` |
+| **Line**    | Receipt class |
+| **Severity** | Medium |
+| **Root Cause** | `receipt_no` had both `Column(String(50), unique=True, index=True)` (inline constraint) AND `UniqueConstraint('receipt_no', name='uq_receipt_no')` in `__table_args__`. This creates two separate unique indexes on the same column — redundant index and potential migration conflicts. |
+
+### Before
+
+```python
+receipt_no = Column(String(50), unique=True, index=True)
+__table_args__ = (UniqueConstraint('receipt_no', name='uq_receipt_no'),)
+```
+
+### After
+
+```python
+receipt_no = Column(String(50), index=True)          # unique=True removed
+__table_args__ = (UniqueConstraint('receipt_no', name='uq_receipt_no'),)  # kept
+```
+
+**Impact:** Single named unique constraint; no redundant index; clean Alembic migrations.
+
+---
+
+## Issue 13 — Raw internal exception messages exposed to HTTP client
+
+| Field       | Detail |
+|-------------|--------|
+| **File**    | `api/routes/receipts.py` |
+| **Severity** | Medium |
+| **Root Cause** | `except Exception as e: raise HTTPException(500, detail=str(e))` leaked SQLAlchemy internals (table names, constraint names, SQL fragments) to API consumers. |
+
+### Before
+
+```python
+except Exception as e:
+    raise HTTPException(status_code=500, detail=f"Receipt creation failed: {str(e)}")
+```
+
+### After
+
+```python
+except Exception:
+    logger.exception("Receipt creation failed")
+    raise HTTPException(status_code=500, detail="Receipt creation failed due to an internal error")
+```
+
+**Impact:** Internal errors logged server-side only; generic message returned to client.

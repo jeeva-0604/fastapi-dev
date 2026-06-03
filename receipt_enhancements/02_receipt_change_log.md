@@ -70,3 +70,36 @@
 | `payment_mode` validator | Rejects anything not in `{CASH, BANK, UPI, ONLINE}` |
 | `amount` validator | Rejects zero or negative values |
 | `ReceiptResponse` | Full response schema including `receipt_no`, `member_name`, `account_number`, `status` |
+
+---
+
+## Round 2 — Multi-Agent Audit Fixes (2026-06-03)
+
+> Discovered and fixed by a dedicated 4-phase multi-agent workflow (8 agents, 11 test cases against live backend).
+
+### `api/crud/receipt.py`
+
+| Change | Before | After |
+|--------|--------|-------|
+| NULL written to NOT NULL `txn.account_id` on PUT | `txn.account_id = data.account_id` unconditionally | Guard: raises `ValueError` if `data.account_id is None` and txn exists |
+| `updated_by` audit field never written | Not set in update_receipt | `receipt.updated_by = user_id` added |
+| INNER JOIN on Member swallows orphaned receipts | `.join(Member, ...)` in `get_receipt` and `get_receipts` | `.outerjoin(Member, ...)` in both |
+| `create_receipt` returns inconsistent dict | Returned `{"message": ..., "receipt_id": ...}` — mismatched `ReceiptResponse` | Now calls `get_receipt(db, receipt.id)` and returns full response |
+| `update_receipt` returns inconsistent dict | Same — returned summary dict | Now calls `get_receipt(db, receipt.id)` and returns full response |
+| `datetime.utcnow()` deprecated | `datetime.utcnow()` | `datetime.now(timezone.utc)` + added `timezone` to import |
+| Unused `text` import | `from sqlalchemy import text` | Removed |
+
+### `api/models/transaction.py` — Receipt class
+
+| Change | Before | After |
+|--------|--------|-------|
+| Double unique constraint on `receipt_no` | `unique=True` inline + `UniqueConstraint` in `__table_args__` | `unique=True` removed; named `UniqueConstraint` kept |
+| `Receipt.id` type mismatch vs Transaction | `Column(Integer, ...)` (32-bit) | `Column(BigInteger, ...)` matching Transaction |
+
+### `api/routes/receipts.py`
+
+| Change | Before | After |
+|--------|--------|-------|
+| `ReceiptResponse` not wired to routes | No `response_model` on any route | `response_model=list[ReceiptResponse]` on GET `/`, `response_model=ReceiptResponse` on GET `/{id}`, POST, PUT |
+| `get_current_user` dependency incorrectly added | Workflow agent added auth dependency, breaking app (Flutter login disabled) | Reverted to `user_id = 1` with TODO comment |
+| Raw exception messages leaked to client | `detail=f"...{str(e)}"` | `logger.exception(...)` server-side + generic detail string |

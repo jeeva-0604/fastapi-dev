@@ -1,10 +1,5 @@
-from sqlalchemy import BigInteger, CheckConstraint, Column, Integer, ForeignKey, Numeric, String, DateTime, Column, Integer, Numeric, String, Date, TIMESTAMP, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, CheckConstraint, Column, Integer, ForeignKey, Numeric, String, DateTime, Date, TIMESTAMP, Text, UniqueConstraint, func
 from datetime import datetime
-from sqlalchemy.orm import relationship
-from api.core.database import Base
-
-
-from sqlalchemy import Column, Integer, String, Date, Numeric, ForeignKey, Text, TIMESTAMP, func
 from sqlalchemy.orm import relationship
 from api.core.database import Base
 
@@ -12,9 +7,9 @@ from api.core.database import Base
 class Receipt(Base):
     __tablename__ = "receipts"
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
 
-    receipt_no = Column(String(50), unique=True, index=True)
+    receipt_no = Column(String(50), index=True)
 
     receipt_date = Column(Date, nullable=False)
 

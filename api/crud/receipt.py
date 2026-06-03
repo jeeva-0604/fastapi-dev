@@ -1,6 +1,5 @@
 from sqlalchemy.orm import Session
-from sqlalchemy import text
-from datetime import datetime
+from datetime import datetime, timezone
 
 from api.models.account import Account, Ledger, JournalDetail, JournalEntry
 from api.models.transaction import Receipt, Transaction
@@ -37,7 +36,7 @@ def _get_payment_ledger(db: Session, payment_mode: str) -> Ledger:
 
 
 def _generate_receipt_no(receipt_id: int) -> str:
-    today = datetime.utcnow()
+    today = datetime.now(timezone.utc)
     return f"RCP-{today.strftime('%Y%m%d')}-{str(receipt_id).zfill(5)}"
 
 
@@ -115,16 +114,7 @@ def create_receipt(db: Session, data, user_id: int) -> dict:
             ))
 
         db.commit()
-        db.refresh(receipt)
-
-        return {
-            "message": "Receipt created successfully",
-            "receipt_id": receipt.id,
-            "receipt_no": receipt.receipt_no,
-            "journal_id": receipt.journal_id,
-            "amount": float(receipt.amount),
-            "payment_mode": receipt.payment_mode,
-        }
+        return get_receipt(db, receipt.id)
 
     except Exception:
         db.rollback()
@@ -175,6 +165,7 @@ def update_receipt(db: Session, receipt_id: int, data, user_id: int) -> dict:
         receipt.payment_mode = data.payment_mode.upper()
         receipt.reference_no = data.reference_no
         receipt.narration    = data.narration
+        receipt.updated_by   = user_id
 
         # 6. Rebuild journal detail lines
         #    BUG FIX: was using JournalEntry (the header) — must use JournalDetail (the lines)
@@ -217,6 +208,10 @@ def update_receipt(db: Session, receipt_id: int, data, user_id: int) -> dict:
         ).first()
 
         if txn:
+            if data.account_id is None:
+                raise ValueError(
+                    "account_id is required when updating a receipt that has an existing transaction record"
+                )
             txn.account_id = data.account_id
             txn.amount     = data.amount
             txn.remarks    = data.narration
@@ -231,16 +226,7 @@ def update_receipt(db: Session, receipt_id: int, data, user_id: int) -> dict:
             ))
 
         db.commit()
-        db.refresh(receipt)
-
-        return {
-            "message": "Receipt updated successfully",
-            "receipt_id": receipt.id,
-            "receipt_no": receipt.receipt_no,
-            "amount": float(receipt.amount),
-            "payment_mode": receipt.payment_mode,
-            "journal_id": receipt.journal_id,
-        }
+        return get_receipt(db, receipt.id)
 
     except Exception:
         db.rollback()
@@ -268,7 +254,7 @@ def get_receipt(db: Session, receipt_id: int):
             Member.member_name,
             Account.account_number,
         )
-        .join(Member, Member.id == Receipt.member_id)
+        .outerjoin(Member, Member.id == Receipt.member_id)
         .outerjoin(Account, Account.id == Receipt.account_id)
         .filter(Receipt.id == receipt_id)
         .first()
@@ -314,7 +300,7 @@ def get_receipts(db: Session):
             Account.account_number,
             Account.id.label("account_id"),
         )
-        .join(Member, Member.id == Receipt.member_id)
+        .outerjoin(Member, Member.id == Receipt.member_id)
         .outerjoin(Account, Account.id == Receipt.account_id)
         .order_by(Receipt.receipt_date.desc(), Receipt.id.desc())
         .all()

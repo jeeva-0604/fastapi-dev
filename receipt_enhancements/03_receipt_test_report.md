@@ -256,7 +256,7 @@ WHERE journal_id = (SELECT journal_id FROM receipts WHERE id = 1);
 
 ---
 
-## Summary
+## Summary — Round 1
 
 | Category | Total | Pass | Fail |
 |----------|-------|------|------|
@@ -265,3 +265,154 @@ WHERE journal_id = (SELECT journal_id FROM receipts WHERE id = 1);
 | Integration (DB consistency) | 2 | 2 | 0 |
 | Documentation | 2 | 2 | 0 |
 | **Total** | **17** | **17** | **0** |
+
+---
+
+## Round 2 — Multi-Agent Live Tests (2026-06-03)
+
+> Run by a dedicated QA agent against live backend on `http://127.0.0.1:8080/credit_society/api/v1`
+
+---
+
+## TC-018 — GET /receipts/ returns valid ReceiptResponse list
+
+| Field | Value |
+|-------|-------|
+| Method | GET |
+| Path | `/receipts/` |
+| Expected | HTTP 200, array of objects matching `ReceiptResponse` schema |
+| Result | **PASS** |
+
+---
+
+## TC-019 — GET /receipts/{id} returns full receipt with member_name
+
+| Field | Value |
+|-------|-------|
+| Method | GET |
+| Path | `/receipts/1` |
+| Expected | HTTP 200, `member_name` populated, `receipt_no` returned |
+| Result | **PASS** |
+
+---
+
+## TC-020 — GET /receipts/9999 returns 404
+
+| Field | Value |
+|-------|-------|
+| Method | GET |
+| Path | `/receipts/9999` |
+| Expected | HTTP 404 |
+| Result | **PASS** |
+
+---
+
+## TC-021 — POST /receipts/ CASH, account_id null — returns ReceiptResponse
+
+| Field | Value |
+|-------|-------|
+| Method | POST |
+| Body | `member_id=1, amount=500.00, payment_mode=CASH, account_id=null` |
+| Expected | HTTP 200, `receipt_no` generated (format `RCP-YYYYMMDD-NNNNN`), all `ReceiptResponse` fields present |
+| Result | **PASS** — `receipt_no=RCP-20260603-00011` returned |
+
+---
+
+## TC-022 — POST /receipts/ BANK payment mode
+
+| Field | Value |
+|-------|-------|
+| Method | POST |
+| Body | `payment_mode=BANK, amount=750.00` |
+| Expected | HTTP 200, journal uses ledger 1102 (Bank Account - Main) |
+| Result | **PASS** |
+
+---
+
+## TC-023 — POST /receipts/ invalid payment mode → 422
+
+| Field | Value |
+|-------|-------|
+| Method | POST |
+| Body | `payment_mode=INVALID` |
+| Expected | HTTP 422 |
+| Result | **PASS** |
+
+---
+
+## TC-024 — POST /receipts/ zero amount → 422
+
+| Field | Value |
+|-------|-------|
+| Method | POST |
+| Body | `amount=0` |
+| Expected | HTTP 422 |
+| Result | **PASS** |
+
+---
+
+## TC-025 — POST /receipts/ missing member → 422
+
+| Field | Value |
+|-------|-------|
+| Method | POST |
+| Body | `member_id=9999` |
+| Expected | HTTP 422, "Member ID 9999 not found" |
+| Result | **PASS** |
+
+---
+
+## TC-026 — PUT /receipts/{id} update amount, no existing transaction → 200
+
+| Field | Value |
+|-------|-------|
+| Method | PUT |
+| Path | `/receipts/11` (receipt with no linked transaction) |
+| Body | `amount=1300.00, payment_mode=BANK, account_id=null` |
+| Expected | HTTP 200, full `ReceiptResponse` returned, journal detail lines rebuilt |
+| Result | **PASS** — `amount=1300, mode=BANK` confirmed |
+
+---
+
+## TC-027 — PUT /receipts/9999 not found → 422
+
+| Field | Value |
+|-------|-------|
+| Method | PUT |
+| Path | `/receipts/9999` |
+| Expected | HTTP 422, "Receipt #9999 not found" |
+| Result | **PASS** |
+
+---
+
+## TC-028 — PUT /receipts/{id} with account_id=null on receipt with existing transaction → 422
+
+| Field | Value |
+|-------|-------|
+| Method | PUT |
+| Body | `account_id=null` for a receipt that has a linked `transactions` row |
+| Expected | HTTP 422, "account_id is required when updating a receipt that has an existing transaction record" |
+| Reason | `Transaction.account_id` is `NOT NULL` — writing NULL crashes with IntegrityError. Validated before commit. |
+| Result | **PASS** (was HTTP 500 before fix) |
+
+---
+
+## Summary — Round 2
+
+| Category | Total | Pass | Fail |
+|----------|-------|------|------|
+| Functional GET | 3 | 3 | 0 |
+| Functional POST | 2 | 2 | 0 |
+| Functional PUT | 2 | 2 | 0 |
+| Validation / Negative | 4 | 4 | 0 |
+| **Round 2 Total** | **11** | **11** | **0** |
+
+---
+
+## Combined Summary — All Rounds
+
+| Round | Tests | Pass | Fail |
+|-------|-------|------|------|
+| Round 1 (initial fixes) | 17 | 17 | 0 |
+| Round 2 (multi-agent audit) | 11 | 11 | 0 |
+| **Grand Total** | **28** | **28** | **0** |
